@@ -4,10 +4,10 @@
 #define PPR_REQUEST_SUSPEND 0x20ull
 #define PPR_REQUEST_SUSPEND_FAILED 0x40ull
 
-static int safe_without_retained_contexts(int count_valid,
-                                          uint64_t retained_mounts)
+static int retained_count_supported(int count_valid,
+                                    uint64_t retained_mounts)
 {
-    return count_valid && retained_mounts == 0;
+    return count_valid && retained_mounts <= 0x100;
 }
 
 struct ppr_resume_plan ppr_resume_plan_request(uint64_t request,
@@ -16,22 +16,22 @@ struct ppr_resume_plan ppr_resume_plan_request(uint64_t request,
                                                 uint64_t retained_mounts)
 {
     struct ppr_resume_plan plan = {0};
-    int safe = safe_without_retained_contexts(count_valid, retained_mounts);
+    int supported = retained_count_supported(count_valid, retained_mounts);
     if(request == PPR_REQUEST_SUSPEND)
     {
         plan.disable_readiness = 1;
-        plan.permitted = safe;
+        plan.permitted = supported;
     }
     else if(request == PPR_REQUEST_RESUME)
     {
-        plan.reinstall_patch = safe && system_working;
+        plan.reinstall_patch = supported && system_working;
         plan.enable_readiness = plan.reinstall_patch;
-        plan.reset_runtime = plan.reinstall_patch;
+        plan.reset_runtime = plan.reinstall_patch && retained_mounts == 0;
         plan.permitted = plan.reinstall_patch;
     }
     else if(request == PPR_REQUEST_SUSPEND_FAILED)
     {
-        plan.enable_readiness = safe && system_working;
+        plan.enable_readiness = supported && system_working;
         plan.permitted = plan.enable_readiness;
     }
     return plan;
@@ -48,8 +48,7 @@ struct ppr_resume_plan ppr_resume_plan_transition(int was_working,
         plan.disable_readiness = 1;
         return plan;
     }
-    if(!was_working
-    && safe_without_retained_contexts(count_valid, retained_mounts))
+    if(!was_working && count_valid && retained_mounts == 0)
     {
         plan.reinstall_patch = 1;
         plan.enable_readiness = 1;

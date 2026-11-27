@@ -9,6 +9,7 @@
 #include "fpu.h"
 
 extern char sceSblServiceMailbox[];
+extern char syscall_after[];
 extern char sceSblServiceMailbox_lr_verifySuperBlock[];
 extern char sceSblServiceMailbox_lr_verifyImage[];
 extern char sceSblServiceMailbox_lr_sceSblPfsClearKey_1[];
@@ -100,11 +101,6 @@ struct ppr_profile
  */
 static const struct ppr_profile* get_ppr_profile(void)
 {
-    /* Keep the newer profiles and offsets available for later work, but do
-     * not arm plaintext PPR interception above 11.60. */
-    if(FWVER > 0x1160)
-        return NULL;
-
     static const struct ppr_profile fw1_early = {
         0x126, 0x15a,
         R15, R14, R15, RBX, 0x16,
@@ -719,6 +715,91 @@ static void clear_current_ppr_plaintext_latch(int mount_failed)
                          __ATOMIC_RELEASE);
     }
     release_ppr_plaintext_staging(td);
+}
+
+static int finish_ppr_resume_kekcall(uint64_t* regs, int error)
+{
+    regs[RAX] = (uint32_t)error;
+    regs[RSP] += sizeof(uint64_t);
+    regs[RIP] = (uint64_t)syscall_after;
+    return 1;
+}
+
+int try_handle_ppr_resume_kekcall(uint64_t* regs, const uint64_t* args,
+                                  uint32_t nr)
+{
+    enum {
+        PPR_RESUME_CONTEXT_INNER_OFFSET = 0x20,
+        PPR_RESUME_CONTEXT_ID0_OFFSET = 0x38,
+        PPR_RESUME_CONTEXT_ID1_OFFSET = 0x3c,
+        PPR_RESUME_CONTEXT_STATE_PTR_OFFSET = 0x198,
+        PPR_RESUME_CONTEXT_SIZE = 0x1a0,
+        PPR_RESUME_INNER_STATUS_OFFSET = 0x474,
+        PPR_RESUME_STATE_ACTIVE_OFFSET = 0xe5,
+        PPR_RESUME_STATE_READY_OFFSET = 0xee,
+    };
+    const uint64_t ppr_resume_callback_1320 = 0xffffffff80587fe0ull;
+    const uint64_t sce_sbl_service_mailbox_1320 = 0xffffffff807b1d80ull;
+
+    if(nr != 7 || args[0] != 0x505052504c41494eull
+    || args[1] != 0x11)
+        return 0;
+    if(args[2] != PPR_PLAINTEXT_PROTOCOL_VERSION || args[3] != 0
+    || args[5] != 0x5050525245414459ull || FWVER != 0x1320)
+        return finish_ppr_resume_kekcall(regs, EINVAL);
+    uint64_t context = args[4];
+    uint64_t retained = __atomic_load_n(
+        &shared_area.ppr_plaintext_key_pairs_outstanding,
+        __ATOMIC_ACQUIRE);
+    uint64_t stack_return;
+    if(!context || !__atomic_load_n(&shared_area.ppr_ready, __ATOMIC_ACQUIRE)
+    || retained == 0 || retained > 0x100
+    || (context & 7) || (context >> 48) != 0xffff
+    || regs[CS] != 0x20 || (regs[RSP] >> 48) != 0xffff
+    || copy_u64_from_kernel(&stack_return, regs[RSP])
+    || stack_return != (uint64_t)syscall_after)
+        return finish_ppr_resume_kekcall(regs, EINVAL);
+
+    uint64_t inner;
+    uint64_t state;
+    uint32_t ids[2];
+    int32_t status[2];
+    uint8_t context_active;
+    uint8_t state_active;
+    uint8_t state_ready;
+    if(copy_u64_from_kernel(&inner,
+                            context + PPR_RESUME_CONTEXT_INNER_OFFSET)
+    || copy_u64_from_kernel(&state,
+                            context + PPR_RESUME_CONTEXT_STATE_PTR_OFFSET)
+    || (inner >> 48) != 0xffff || (state >> 48) != 0xffff)
+        return finish_ppr_resume_kekcall(regs, EINVAL);
+    if(copy_from_kernel(ids,
+                        context + PPR_RESUME_CONTEXT_ID0_OFFSET,
+                        sizeof(ids))
+    || copy_from_kernel(status,
+                        inner + PPR_RESUME_INNER_STATUS_OFFSET,
+                        sizeof(status))
+    || copy_from_kernel(&context_active,
+                        context + PPR_RESUME_CONTEXT_SIZE,
+                        sizeof(context_active))
+    || copy_from_kernel(&state_active,
+                        state + PPR_RESUME_STATE_ACTIVE_OFFSET,
+                        sizeof(state_active))
+    || copy_from_kernel(&state_ready,
+                        state + PPR_RESUME_STATE_READY_OFFSET,
+                        sizeof(state_ready))
+    || status[0] != -3 || status[1] != -4
+    || ids[0] == UINT32_MAX || ids[1] == UINT32_MAX
+    || context_active != 1 || !(state_active & 1) || !(state_ready & 0x20))
+        return finish_ppr_resume_kekcall(regs, EINVAL);
+
+    if(copy_u64_to_kernel(regs[RDI] + td_retval, 0))
+        return finish_ppr_resume_kekcall(regs, EFAULT);
+    regs[RDI] = context;
+    regs[RIP] = ppr_resume_callback_1320
+              + (uint64_t)sceSblServiceMailbox
+              - sce_sbl_service_mailbox_1320;
+    return 1;
 }
 
 int control_ppr_plaintext_request(uint64_t magic, uint64_t mode,

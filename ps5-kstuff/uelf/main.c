@@ -71,6 +71,8 @@ void handle_syscall(uint64_t* regs, int allow_kekcall)
         if(kpeek64_checked(regs[RDI] + td_frame, &frame)
         || copy_from_kernel(args, frame, sizeof(args)))
             RETURN_HANDLE_SYSCALL();
+        if(try_handle_ppr_resume_kekcall(regs, args, args[RAX] >> 32))
+            RETURN_HANDLE_SYSCALL();
         int err = handle_kekcall(regs, args, args[RAX]>>32);
         if(err != ENOSYS)
         {

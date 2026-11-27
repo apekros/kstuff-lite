@@ -529,6 +529,7 @@ static int install_fw13_ppr_patch(void) {
         goto out;
     }
     uint32_t firmware = a53_transport_parse_release(version);
+    ppr_resume_set_firmware(firmware);
     if (firmware < 0x13000000U || firmware > 0x13600000U) {
         result = 0;
         goto out;
@@ -567,6 +568,10 @@ pt_load(const void* image, void* base, Elf64_Phdr *phdr) {
 
 int main(void) {
     sceKernelSetProcessName("kstuff.elf");
+    if (ppr_resume_prepare() != 0) {
+        puts("[!] PPR resume gate setup failed, refusing to start kstuff");
+        return EXIT_FAILURE;
+    }
     Elf64_Ehdr *ehdr = (Elf64_Ehdr*)___ps5_kstuff_payload_bin;
     Elf64_Phdr *phdr = (Elf64_Phdr*)(___ps5_kstuff_payload_bin + ehdr->e_phoff);
     void *base = (void*)0x0000000926100000;
@@ -626,10 +631,6 @@ int main(void) {
     kernel_setlong(eboot_segments + 0x08, 0); // addr
     kernel_setlong(eboot_segments + 0x10, 0xFFFFFFFFFFFFFFFFL); // size
 
-    if (ppr_resume_prepare() != 0) {
-        puts("[!] PPR resume gate setup failed, refusing to start kstuff");
-        return EXIT_FAILURE;
-    }
     if (install_fw13_ppr_patch() != 0) {
         puts("[!] PPR installation failed, refusing to start kstuff");
         return EXIT_FAILURE;
@@ -638,13 +639,16 @@ int main(void) {
     entry(args, KSTUFF_DYNLIB_RESOLVER_MAGIC,
           kernel_dynlib_resolve, kernel_dynlib_handle,
           shellcore_import_got);
+    if (*args->payloadout != 0) {
+        puts("[!] kstuff core installation failed");
+        return EXIT_FAILURE;
+    }
     if (ppr_resume_start(install_fw13_ppr_patch) != 0) {
         puts("[!] PPR power monitor failed, plaintext PPR is disabled");
+        return EXIT_FAILURE;
     }
-    if(*args->payloadout == 0) {
-        puts("patching app.db");
-        *args->payloadout = patch_app_db();
-    }
+    puts("patching app.db");
+    *args->payloadout = patch_app_db();
     start_shellui_patch_thread();
 
     monitor_usb_changes();
