@@ -29,6 +29,7 @@ static struct shellcore_patch shellcore_patches_112_retail[] = {
     {0x1de804, "\x90\xe9", 2},
     {0x41cb67, "\xeb", 1},
     {0x41cc7c, "\xeb", 1},
+    {0x450D39, "\xeb\x1c", 2}, // SetAppLaunchInfo: keep the supplied launch-context title ID, skip the override (jmp 0x450D57)
 };
 
 static struct shellcore_patch shellcore_patches_112_testkit[] = {

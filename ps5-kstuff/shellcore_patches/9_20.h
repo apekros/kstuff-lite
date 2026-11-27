@@ -22,6 +22,7 @@ static struct shellcore_patch shellcore_patches_920_retail[] = {
     {0x16A4D70, "\x31\xc0\xc3", 3}, // VR
     {0x16A9170, "\x31\xc0\xc3", 3}, // VR2 Update bypass
     {0x5da63a, "\x66\x90", 2}, // force getSceSysDirPath to take isDebuggerOrAppHomeLaunchedApp=1 path, by ArkSama
+    {0x735303, "\xeb\x1c", 2}, // SetAppLaunchInfo: keep the supplied launch-context title ID, skip the override (jmp 0x735321)
     {0xab29d1, "\xEB", 1}, // fix trophies not unlocking in certain games
     {0xA8E7C6, "\xeb\x03", 2}, // disable game error message
 

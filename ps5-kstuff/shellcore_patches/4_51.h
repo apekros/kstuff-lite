@@ -19,6 +19,7 @@ static struct shellcore_patch shellcore_patches_451_retail[] = {
 
     {0x12C1E70, "\x31\xC0\xC3", 3}, //VR2 Min Fw Check
     {0x43e29c, "\x66\x0F\x1F\x44\x00\x00", 6}, // force getSceSysDirPath to take isDebuggerOrAppHomeLaunchedApp=1 path, by ArkSama
+    {0x56A3A9, "\xeb\x1c", 2}, // SetAppLaunchInfo: keep the supplied launch-context title ID, skip the override (jmp 0x56A3C7)
     {0x834127, "\xEB", 1}, // fix trophies not unlocking in certain games 
     {0x81D3D6, "\x90\x90\x90\x90\x90", 5}, //disable game error message
 
@@ -59,6 +60,7 @@ static struct shellcore_patch shellcore_patches_451_devkit[] = {
     {0x4703B0, "\xEB", 1},
     {0x12CE110, "\x31\xC0\xC3", 3}, //VR2 Min Fw Check
     {0x44738c, "\x66\x0F\x1F\x44\x00\x00", 6}, // force getSceSysDirPath to take isDebuggerOrAppHomeLaunchedApp=1 path, by ArkSama
+    {0x5762B9, "\xeb\x1c", 2}, // SetAppLaunchInfo: keep the supplied launch-context title ID, skip the override (jmp 0x5762D7)
     {0x83f687, "\xEB", 1}, // fix trophies not unlocking in certain games
     {0x828936, "\x90\x90\x90\x90\x90", 5}, //disable game error message
 

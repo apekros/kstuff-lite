@@ -25,6 +25,7 @@ static struct shellcore_patch shellcore_patches_250_retail[] = {
 
     /* Common shellcore checks. */
     {0x3b271c, "\x66\x0f\x1f\x44\x00\x00", 6}, // 3.00 0x3fc24c: force getSceSysDirPath debugger/app-home path
+    {0x4C0519, "\xeb\x1c", 2}, // SetAppLaunchInfo: keep the supplied launch-context title ID, skip the override (jmp 0x4C0537)
     {0x7d8584, "\xeb", 1}, // 3.00 0x8b5634: fix trophies not unlocking in certain games
     {0x7bbf26, "\x90\x90\x90\x90\x90", 5}, // 3.00 0x899166: disable game error message
 

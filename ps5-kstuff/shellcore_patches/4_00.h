@@ -19,6 +19,7 @@ static struct shellcore_patch shellcore_patches_400_retail[] = {
 
     {0x12B5EA0, "\x31\xC0\xC3", 3}, //VR2 Min Fw Check
     {0x43db4c, "\x66\x0F\x1F\x44\x00\x00", 6}, // force getSceSysDirPath to take isDebuggerOrAppHomeLaunchedApp=1 path, by ArkSama
+    {0x569A29, "\xeb\x1c", 2}, // SetAppLaunchInfo: keep the supplied launch-context title ID, skip the override (jmp 0x569A47)
     {0x8337a7, "\xEB", 1}, // fix trophies not unlocking in certain games
     {0x81CA56, "\x90\x90\x90\x90\x90", 5}, //disable game error message
 
