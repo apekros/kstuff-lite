@@ -1,109 +1,67 @@
-#include <stddef.h>
-#include <sys/mman.h>
+#include <stdio.h>
 #include <sqlite3.h>
 
+#define APP_DB_PATH "/system_data/priv/mms/app.db"
 
-struct buf
+/*
+ * Every tbl_iconinfo_* table gets two triggers that rewrite appDrmType 1 to 5
+ * on insert and update, plus a one-shot backfill for rows that already exist.
+ * Table names come from sqlite_master, so they are quoted with %w instead of
+ * being pasted in raw.
+ */
+static const char ICONINFO_TABLES_SQL[] =
+    "select name from sqlite_master where type='table' "
+    "and name glob 'tbl_iconinfo_*';";
+
+static const char DRM_TRIGGERS_SQL[] =
+    "create trigger if not exists \"trig_update_drm_%w\" "
+    "after update of appDrmType on \"%w\" when new.appDrmType=1 "
+    "begin update \"%w\" set appDrmType=5 where titleId=new.titleId; end;"
+    "create trigger if not exists \"trig_insert_drm_%w\" "
+    "after insert on \"%w\" when new.appDrmType=1 "
+    "begin update \"%w\" set appDrmType=5 where titleId=new.titleId; end;"
+    "update \"%w\" set appDrmType=5 where appDrmType=1;";
+
+static int install_drm_triggers(sqlite3* db, char** tables, int n_tables)
 {
-    char* data;
-    size_t sz;
-    size_t cap;
-};
+    int rc = sqlite3_exec(db, "begin immediate;", 0, 0, 0);
+    if(rc != SQLITE_OK)
+        return rc;
 
-#define SQL_COMMANDS_PER_TABLE(PUTS, PUTN)\
-PUTS("create trigger if not exists trig_update_drm_") PUTN() PUTS(" after update of appDrmType on ") PUTN() PUTS(" when new.appDrmType = 1 begin update ") PUTN() PUTS(" set appDrmType = 5 where titleId = old.titleId; end;")\
-PUTS("create trigger if not exists trig_insert_drm_") PUTN() PUTS(" after insert on ") PUTN() PUTS(" when new.appDrmType = 1 begin update ") PUTN() PUTS(" set appDrmType = 5 where titleId = new.titleId; end;")\
-PUTS("update ") PUTN() PUTS(" set appDrmType=5 where appDrmType=1;")
-
-void log_table_name(struct buf* buf, const unsigned char* name)
-{
-    char* prefix = "tbl_iconinfo_";
-    size_t i = 0;
-    while(prefix[i] && prefix[i] == name[i])
-        i++;
-    if(!prefix[i])
+    /* sqlite3_get_table puts the column header at [0], rows follow. */
+    for(int i = 1; i <= n_tables && rc == SQLITE_OK; i++)
     {
-        while(name[i])
-            i++;
-#define PUTS(s) +(sizeof(s) - 1)
-#define PUTN() +i
-        size_t new_sz = buf->sz SQL_COMMANDS_PER_TABLE(PUTS, PUTN);
-#undef PUTN
-#undef PUTS
-        size_t cap = buf->cap;
-        if(cap < 16384)
-            cap = 16384;
-        if(new_sz > cap)
-            cap *= 2;
-        if(new_sz > cap)
-            cap = new_sz;
-        if(cap != buf->cap)
-        {
-            char* new_data = mmap(0, cap, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
-            char* data = buf->data;
-            size_t sz = buf->sz;
-            for(size_t i = 0; i < sz; i++)
-                new_data[i] = data[i];
-            munmap(data, buf->cap);
-            buf->data = new_data;
-            buf->cap = cap;
-        }
-#define PUT(s, l)\
-        for(size_t j = 0; j < l; j++)\
-            buf->data[buf->sz++] = s[j];
-#define PUTS(s) PUT(s, sizeof(s)-1)
-#define PUTN() PUT(name, i)
-        SQL_COMMANDS_PER_TABLE(PUTS, PUTN)
-#undef PUTN
-#undef PUTS
-#undef PUT
+        const char* t = tables[i];
+        char* sql = sqlite3_mprintf(DRM_TRIGGERS_SQL, t, t, t, t, t, t, t);
+        rc = sql ? sqlite3_exec(db, sql, 0, 0, 0) : SQLITE_NOMEM;
+        sqlite3_free(sql);
     }
-}
 
-//sqlite3_exec
-void run_stmt(sqlite3* db, const char* cmd, struct buf* buf)
-{
-    while(*cmd)
-    {
-        sqlite3_stmt* stmt;
-        const char* tail;
-
-        if(sqlite3_prepare_v2(db, cmd, -1, &stmt, &tail) != SQLITE_OK)
-            asm volatile("ud2");
-        cmd = tail;
-        int status;
-        while((status = sqlite3_step(stmt)) == SQLITE_ROW)
-            if(buf)
-                log_table_name(buf, sqlite3_column_text(stmt, 0));
-        if(status != SQLITE_DONE)
-            asm volatile("ud2");
-        sqlite3_finalize(stmt);
-    }
+    if(rc == SQLITE_OK)
+        rc = sqlite3_exec(db, "commit;", 0, 0, 0);
+    if(rc != SQLITE_OK)
+        sqlite3_exec(db, "rollback;", 0, 0, 0);
+    return rc;
 }
 
 int patch_app_db(void)
 {
-    struct buf buf = {};
-    sqlite3* db;
-    char* cmd;
+    sqlite3* db = 0;
+    char** tables = 0;
+    int n_tables = 0;
+    int n_cols = 0;
+    int rc = sqlite3_open_v2(APP_DB_PATH, &db, SQLITE_OPEN_READWRITE, 0);
 
-    if(sqlite3_open_v2("/system_data/priv/mms/app.db", &db, SQLITE_OPEN_READWRITE, 0) != SQLITE_OK)
-        return -1;
+    if(rc == SQLITE_OK)
+        rc = sqlite3_get_table(db, ICONINFO_TABLES_SQL, &tables, &n_tables, &n_cols, 0);
+    if(rc == SQLITE_OK && n_tables > 0)
+        rc = install_drm_triggers(db, tables, n_tables);
+    sqlite3_free_table(tables);
 
-    run_stmt(db, "select tbl_name from sqlite_master where type = 'table';", &buf);
-    cmd = buf.data;
-    if(buf.sz == buf.cap)
-    {
-        cmd = mmap(0, buf.cap+16384, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
-        for(size_t i = 0; i < buf.sz; i++)
-            cmd[i] = buf.data[i];
-    }
-    run_stmt(db, cmd, 0);
+    if(rc != SQLITE_OK)
+        fprintf(stderr, "app.db patch failed (SQLite %d): %s\n", rc,
+                db ? sqlite3_errmsg(db) : "cannot allocate database handle");
 
-    if(buf.sz == buf.cap)
-        munmap(cmd, buf.cap+16384);
-
-    munmap(buf.data, buf.cap);
-
-    return 0;
+    int close_rc = sqlite3_close(db);
+    return (rc != SQLITE_OK || close_rc != SQLITE_OK) ? -1 : 0;
 }
