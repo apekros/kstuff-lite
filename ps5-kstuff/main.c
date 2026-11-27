@@ -746,6 +746,8 @@ static enum kit_type get_kit_type(void) {
 
 extern const unsigned char ppr_mount_940_blob_start[];
 extern const unsigned char ppr_mount_940_blob_end[];
+extern const unsigned char ppr_resume_blob_start[];
+extern const unsigned char ppr_resume_blob_end[];
 
 #define SHELLCORE_PPR_SYSCALL_PLACEHOLDER 0x4C43535953525050ull
 #define SHELLCORE_PPR_CLOSE_PLACEHOLDER   0x3145534F4C435250ull
@@ -758,6 +760,15 @@ extern const unsigned char ppr_mount_940_blob_end[];
 #define SHELLCORE_GAME_MOUNT_MARKER       0x314D47454B504746ull
 #define SHELLCORE_GAME_UMOUNT_MARKER      0x315547454B504746ull
 #define SHELLCORE_PPR_UMOUNT_MARKER       0x315550504B504746ull
+#define SHELLCORE_RESUME_RETURN_PLACEHOLDER  0x314E525554455252ull
+#define SHELLCORE_SUSPEND_PLACEHOLDER        0x3150535553595350ull
+#define SHELLCORE_SUSPEND_RETURN_PLACEHOLDER 0x3154455253555350ull
+#define SHELLCORE_RESUME_OPEN_PLACEHOLDER    0x314E45504F564552ull
+#define SHELLCORE_RESUME_CLEAR_PLACEHOLDER   0x31524C4346564552ull
+#define SHELLCORE_RESUME_SET_PLACEHOLDER     0x3154455346564552ull
+#define SHELLCORE_RESUME_WAIT_PLACEHOLDER    0x3154494157564552ull
+#define SHELLCORE_RESUME_CLOSE_PLACEHOLDER   0x3145534F4C564552ull
+#define SHELLCORE_SUSPEND_ENTRY_MARKER       0x3152544E45505350ull
 #define SHELLCORE_FPKG_WRAPPER_MAP_SIZE   0x4000
 #define SHELLCORE_LOCKED_PAGE_CAP         128
 
@@ -1140,6 +1151,259 @@ static int install_shellcore_ppr_hook(
     return 0;
 }
 
+struct shellcore_ppr_power_profile
+{
+    uint32_t firmware;
+    uint32_t force_resume_offset;
+    uint32_t resume_call_offset;
+    uint32_t suspend_call_offset;
+};
+
+static const struct shellcore_ppr_power_profile*
+get_shellcore_ppr_power_profile(void)
+{
+    static const struct shellcore_ppr_power_profile profiles[] = {
+        {0x1300, 0x69ded0, 0x69e8c2, 0x69e5ec},
+        {0x1320, 0x6a2720, 0x6a3112, 0x6a2e3c},
+        {0x1340, 0x6a28a0, 0x6a3292, 0x6a2fbc},
+        {0x1342, 0x6a28a0, 0x6a3292, 0x6a2fbc},
+        {0x1360, 0x6a3450, 0x6a3e42, 0x6a3b6c},
+    };
+    uint32_t firmware = r0gdb_get_fw_version() >> 16;
+    if(get_kit_type() != KIT_RETAIL)
+        return 0;
+    for(size_t i = 0; i < sizeof(profiles) / sizeof(profiles[0]); i++)
+        if(profiles[i].firmware == firmware)
+            return &profiles[i];
+    return 0;
+}
+
+static int install_shellcore_ppr_power_hooks(
+    int pid, uint64_t shellcore_base, uint64_t text_end,
+    uint64_t dmap, uint64_t cr3,
+    struct shellcore_locked_pages* locked)
+{
+    static const unsigned char stock_force_prologue[13] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41,
+        0x56, 0x41, 0x55, 0x41, 0x54, 0x53,
+    };
+    static const unsigned char stock_force_continuation[4] = {
+        0x48, 0x83, 0xec, 0x38,
+    };
+    static const uint64_t event_placeholders[5] = {
+        SHELLCORE_RESUME_OPEN_PLACEHOLDER,
+        SHELLCORE_RESUME_CLEAR_PLACEHOLDER,
+        SHELLCORE_RESUME_SET_PLACEHOLDER,
+        SHELLCORE_RESUME_WAIT_PLACEHOLDER,
+        SHELLCORE_RESUME_CLOSE_PLACEHOLDER,
+    };
+    const struct shellcore_ppr_power_profile* profile =
+        get_shellcore_ppr_power_profile();
+    if(!profile)
+        return 0;
+
+    const size_t blob_size = (size_t)(ppr_resume_blob_end
+                                    - ppr_resume_blob_start);
+    unsigned char prepared_blob[0x400];
+    if(blob_size != 0x1f0 || blob_size > sizeof(prepared_blob))
+        return shellcore_ppr_fail("PPR resume: invalid wrapper blob");
+
+    uint64_t force_resume = shellcore_base + profile->force_resume_offset;
+    uint64_t resume_call = shellcore_base + profile->resume_call_offset;
+    uint64_t suspend_call = shellcore_base + profile->suspend_call_offset;
+    if(force_resume < shellcore_base || force_resume + 17 > text_end
+    || resume_call < shellcore_base || resume_call + 8 > text_end
+    || suspend_call < shellcore_base || suspend_call + 9 > text_end)
+        return shellcore_ppr_fail("PPR power: callsites outside ShellCore text");
+
+    unsigned char force_bytes[17];
+    unsigned char resume_bytes[8];
+    unsigned char suspend_bytes[9];
+    if(lock_shellcore_range(pid, force_resume, sizeof(force_bytes), locked)
+    || phys_copyout(force_bytes, force_resume, sizeof(force_bytes), dmap, cr3)
+    || !shellcore_bytes_equal(force_bytes, stock_force_prologue,
+                              sizeof(stock_force_prologue))
+    || !shellcore_bytes_equal(force_bytes + sizeof(stock_force_prologue),
+                              stock_force_continuation,
+                              sizeof(stock_force_continuation)))
+        return shellcore_ppr_fail(
+            "PPR resume: forceResumeAllApps prologue mismatch");
+    if(lock_shellcore_range(pid, resume_call, sizeof(resume_bytes), locked)
+    || phys_copyout(resume_bytes, resume_call, sizeof(resume_bytes), dmap, cr3)
+    || resume_bytes[0] != 0xe8 || resume_bytes[5] != 0x48
+    || resume_bytes[6] != 0x8d || resume_bytes[7] != 0x35)
+        return shellcore_ppr_fail("PPR resume: system-resume callsite mismatch");
+    int32_t resume_displacement;
+    memcpy(&resume_displacement, resume_bytes + 1,
+           sizeof(resume_displacement));
+    if(resume_call + 5 + resume_displacement != force_resume)
+        return shellcore_ppr_fail(
+            "PPR resume: system-resume call target mismatch");
+
+    uint32_t required_mask = 0;
+    for(size_t i = SHELLCORE_IMPORT_OPEN_EVENT_FLAG;
+        i <= SHELLCORE_IMPORT_APPLICATION_SYSTEM_SUSPEND2; i++)
+        required_mask |= SHELLCORE_IMPORT_BIT(i);
+    uint64_t import_got[SHELLCORE_IMPORT_COUNT];
+    if(kstuff_shellcore_imports(pid, shellcore_base, required_mask,
+                                import_got))
+        return shellcore_ppr_fail(
+            "PPR resume: event and suspend imports unavailable");
+
+    memcpy(prepared_blob, ppr_resume_blob_start, blob_size);
+    for(size_t i = 0; i < 5; i++)
+    {
+        uint64_t target, lazy_plt;
+        size_t import_index = SHELLCORE_IMPORT_OPEN_EVENT_FLAG + i;
+        if(read_shellcore_import(pid, shellcore_base, text_end,
+                                 import_got[import_index], dmap, cr3, locked,
+                                 &target, &lazy_plt))
+            return shellcore_ppr_fail(
+                "PPR resume: event flag import mismatch");
+        if(lazy_plt)
+            target = lazy_plt;
+        size_t expected = import_index == SHELLCORE_IMPORT_SET_EVENT_FLAG
+                       || import_index == SHELLCORE_IMPORT_WAIT_EVENT_FLAG
+                        ? 2 : 1;
+        if(replace_shellcore_blob_u64(prepared_blob, blob_size,
+                                      event_placeholders[i], target,
+                                      expected))
+            return shellcore_ppr_fail(
+                "PPR resume: event flag placeholder mismatch");
+    }
+    if(replace_shellcore_blob_u64(prepared_blob, blob_size,
+                                  SHELLCORE_RESUME_RETURN_PLACEHOLDER,
+                                  force_resume + sizeof(stock_force_prologue),
+                                  1))
+        return shellcore_ppr_fail("PPR resume: return placeholder mismatch");
+
+    if(lock_shellcore_range(pid, suspend_call, sizeof(suspend_bytes), locked)
+    || phys_copyout(suspend_bytes, suspend_call, sizeof(suspend_bytes),
+                    dmap, cr3)
+    || suspend_bytes[0] != 0xe8 || suspend_bytes[5] != 0x85
+    || suspend_bytes[6] != 0xc0
+    || (suspend_bytes[7] != 0x78
+        && (suspend_bytes[7] != 0x0f || suspend_bytes[8] != 0x88)))
+        return shellcore_ppr_fail("PPR suspend: native callsite mismatch");
+    int32_t suspend_displacement;
+    memcpy(&suspend_displacement, suspend_bytes + 1,
+           sizeof(suspend_displacement));
+    uint64_t suspend_plt = suspend_call + 5 + suspend_displacement;
+    unsigned char plt[6];
+    uint64_t suspend_got =
+        import_got[SHELLCORE_IMPORT_APPLICATION_SYSTEM_SUSPEND2];
+    if(suspend_plt < shellcore_base || suspend_plt + sizeof(plt) > text_end
+    || lock_shellcore_range(pid, suspend_plt, sizeof(plt), locked)
+    || phys_copyout(plt, suspend_plt, sizeof(plt), dmap, cr3)
+    || plt[0] != 0xff || plt[1] != 0x25)
+        return shellcore_ppr_fail("PPR suspend: import trampoline mismatch");
+    int32_t got_displacement;
+    memcpy(&got_displacement, plt + 2, sizeof(got_displacement));
+    if(suspend_plt + sizeof(plt) + got_displacement != suspend_got)
+        return shellcore_ppr_fail("PPR suspend: import target mismatch");
+
+    uint64_t suspend_target, lazy_plt;
+    if(read_shellcore_import(pid, shellcore_base, text_end, suspend_got,
+                             dmap, cr3, locked, &suspend_target, &lazy_plt))
+        return shellcore_ppr_fail("PPR suspend: native import unavailable");
+    uint64_t suspend_original_got = suspend_target;
+    if(lazy_plt)
+    {
+        uint32_t syscore_handle;
+        if(kstuff_dynlib_handle(pid, "libSceSysCore.prx", &syscore_handle))
+            return shellcore_ppr_fail("PPR suspend: SysCore unavailable");
+        suspend_target = kstuff_dynlib_resolve(
+            pid, syscore_handle,
+            shellcore_import_nids[
+                SHELLCORE_IMPORT_APPLICATION_SYSTEM_SUSPEND2]);
+    }
+    if(suspend_target < 0x10000
+    || suspend_target >= 0x0000800000000000ull
+    || lock_shellcore_range(pid, suspend_target, 0x20, locked)
+    || replace_shellcore_blob_u64(prepared_blob, blob_size,
+                                  SHELLCORE_SUSPEND_PLACEHOLDER,
+                                  suspend_target, 1)
+    || replace_shellcore_blob_u64(prepared_blob, blob_size,
+                                  SHELLCORE_SUSPEND_RETURN_PLACEHOLDER,
+                                  suspend_call + 5, 1))
+        return shellcore_ppr_fail("PPR suspend: wrapper preparation failed");
+    size_t suspend_entry;
+    if(find_shellcore_blob_entry(prepared_blob, blob_size,
+                                 SHELLCORE_SUSPEND_ENTRY_MARKER,
+                                 &suspend_entry))
+        return shellcore_ppr_fail("PPR suspend: entry marker mismatch");
+
+    uint64_t wrapper_base = remote_syscall(
+        pid, SYS_mmap, 0, SHELLCORE_FPKG_WRAPPER_MAP_SIZE,
+        PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON,
+        (uint64_t)-1, 0);
+    if(wrapper_base < 0x10000 || wrapper_base >= 0x0000800000000000ull)
+        return shellcore_ppr_fail("PPR resume: wrapper mmap failed");
+    if(remote_syscall(pid, SYS_mlock, wrapper_base,
+                      SHELLCORE_FPKG_WRAPPER_MAP_SIZE, 0, 0, 0, 0)
+    || phys_copyin(wrapper_base, prepared_blob, blob_size, dmap, cr3)
+    || verify_shellcore_blob(wrapper_base, prepared_blob, blob_size,
+                             dmap, cr3)
+    || remote_syscall(pid, SYS_mprotect, wrapper_base,
+                      SHELLCORE_FPKG_WRAPPER_MAP_SIZE,
+                      PROT_READ | PROT_EXEC, 0, 0, 0))
+    {
+        remote_syscall(pid, SYS_munmap, wrapper_base,
+                       SHELLCORE_FPKG_WRAPPER_MAP_SIZE, 0, 0, 0, 0);
+        return shellcore_ppr_fail(
+            "PPR resume: RX mapping verification failed");
+    }
+
+    unsigned char force_jump[13] = {0x49, 0xbb};
+    memcpy(force_jump + 2, &wrapper_base, sizeof(wrapper_base));
+    force_jump[10] = 0x41;
+    force_jump[11] = 0xff;
+    force_jump[12] = 0xe3;
+    uint64_t suspend_wrapper = wrapper_base + suspend_entry;
+    uint64_t current_got;
+    if(phys_copyout(&current_got, suspend_got, sizeof(current_got),
+                    dmap, cr3)
+    || current_got != suspend_original_got)
+    {
+        remote_syscall(pid, SYS_munmap, wrapper_base,
+                       SHELLCORE_FPKG_WRAPPER_MAP_SIZE, 0, 0, 0, 0);
+        return shellcore_ppr_fail(
+            "PPR suspend: import changed before install");
+    }
+
+    int force_installed = 0;
+    if(!phys_copyin(force_resume, force_jump, sizeof(force_jump), dmap, cr3)
+    && !phys_copyout(force_bytes, force_resume, sizeof(force_jump), dmap, cr3)
+    && shellcore_bytes_equal(force_bytes, force_jump, sizeof(force_jump)))
+        force_installed = 1;
+    if(force_installed
+    && !phys_copyin(suspend_got, &suspend_wrapper,
+                    sizeof(suspend_wrapper), dmap, cr3)
+    && !phys_copyout(&current_got, suspend_got, sizeof(current_got),
+                     dmap, cr3)
+    && current_got == suspend_wrapper)
+        return 0;
+
+    int rollback_failed = 0;
+    if(phys_copyin(suspend_got, &suspend_original_got,
+                   sizeof(suspend_original_got), dmap, cr3)
+    || phys_copyout(&current_got, suspend_got, sizeof(current_got), dmap, cr3)
+    || current_got != suspend_original_got)
+        rollback_failed = 1;
+    if(phys_copyin(force_resume, stock_force_prologue,
+                    sizeof(stock_force_prologue), dmap, cr3)
+        || phys_copyout(force_bytes, force_resume,
+                        sizeof(stock_force_prologue), dmap, cr3)
+        || !shellcore_bytes_equal(force_bytes, stock_force_prologue,
+                                  sizeof(stock_force_prologue)))
+        rollback_failed = 1;
+    /* Once the forceResumeAllApps entry was touched, a racing thread could
+     * still hold the wrapper address. Keep the mapping even after rollback. */
+    return shellcore_ppr_fail(
+        rollback_failed ? "PPR suspend: hook rollback failed"
+                        : "PPR suspend: hook install failed");
+}
+
 static const struct shellcore_patch* get_shellcore_patches(size_t* n_patches)
 {
 enum kit_type kit = get_kit_type();
@@ -1284,6 +1548,10 @@ static int patch_shellcore(const struct shellcore_patch* patches, size_t n_patch
     && install_shellcore_ppr_hook(pid, shellcore_base, text_end,
                                   dmap, cr3, &locked))
         return -1;
+    if(install_fpkg_hook
+    && install_shellcore_ppr_power_hooks(pid, shellcore_base, text_end,
+                                         dmap, cr3, &locked))
+        return -1;
     return 0;
 }
 
@@ -1419,6 +1687,21 @@ int main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
     else
         shared_area_kernel = comparison_table + 65536;
     kmemzero((void*)shared_area_kernel, SHARED_AREA_SIZE);
+    enum { PPR_RETAINED_CONTEXT_SIZE = 0x1a0,
+           PPR_RETAINED_CONTEXT_COUNT = 0x100 };
+    size_t retained_contexts_size = PPR_RETAINED_CONTEXT_SIZE
+                                  * PPR_RETAINED_CONTEXT_COUNT;
+    void* retained_contexts = mmap(0, retained_contexts_size,
+                                   PROT_READ | PROT_WRITE,
+                                   MAP_PRIVATE | MAP_ANON, -1, 0);
+    if(retained_contexts == MAP_FAILED
+    || mlock(retained_contexts, retained_contexts_size))
+        die();
+    uint64_t retained_contexts_address = (uint64_t)retained_contexts;
+    kpoke64((void*)(shared_area_kernel
+                  + __builtin_offsetof(struct shared_area_layout,
+                                       ppr_retained_contexts)),
+            retained_contexts_address);
     uint64_t kernel_dmap = get_dmap_base();
     uint64_t kernel_cr3 = r0gdb_read_cr3();
     uint64_t uelf_virt_base = (find_empty_pml4_index(0) << 39) | (-1ull << 48);

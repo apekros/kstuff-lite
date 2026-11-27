@@ -431,6 +431,7 @@ struct shared_area_layout
     uint64_t ready_mask;
     char pad[16];
     uint8_t key_data[SHARED_FAKE_KEY_SLOTS][32];
+    uint64_t ppr_ready;
     struct kstuff_ppr_plaintext_latch
         ppr_plaintext_latches[SHARED_PPR_PLAINTEXT_LATCH_SLOTS];
     /* Only ShellCore's four public game-package wrappers create these
@@ -445,6 +446,7 @@ struct shared_area_layout
      * halves permanently out of sync. */
     uint64_t ppr_plaintext_key_pairs_outstanding;
     uint64_t ppr_plaintext_key_pairs_reserved;
+    uint64_t ppr_retained_contexts;
 #if KSTUFF_OBS
     struct kstuff_metrics metrics;
     struct kstuff_word_log word_log;
@@ -477,8 +479,8 @@ _Static_assert(sizeof(struct kstuff_ioctl_com_table) == 3088, "unexpected ioctl 
 _Static_assert(sizeof(struct kstuff_msg_log) == 504, "unexpected message log size");
 _Static_assert(sizeof(struct kstuff_snapshot) == 6192, "unexpected snapshot size");
 #if KSTUFF_OBS
-_Static_assert(sizeof(struct shared_area_layout) == 14056, "unexpected shared_area size");
+_Static_assert(sizeof(struct shared_area_layout) == 14072, "unexpected shared_area size");
 #else
-_Static_assert(sizeof(struct shared_area_layout) == 7888, "unexpected non-OBS shared_area size");
+_Static_assert(sizeof(struct shared_area_layout) == 7904, "unexpected non-OBS shared_area size");
 #endif
 _Static_assert(sizeof(struct shared_area_layout) <= SHARED_AREA_SIZE, "shared_area must fit in configured mapping");

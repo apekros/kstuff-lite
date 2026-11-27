@@ -1,0 +1,10 @@
+suspend-empty disable=1 reinstall=0 enable=0 reset=0 permit=1
+suspend-mounted disable=1 reinstall=0 enable=0 reset=0 permit=0
+suspend-unknown disable=1 reinstall=0 enable=0 reset=0 permit=0
+resume-empty-working disable=0 reinstall=1 enable=1 reset=1 permit=1
+resume-empty-sleeping disable=0 reinstall=0 enable=0 reset=0 permit=0
+resume-mounted disable=0 reinstall=0 enable=0 reset=0 permit=0
+suspend-failed-empty disable=0 reinstall=0 enable=1 reset=0 permit=1
+transition-sleep disable=1 reinstall=0 enable=0 reset=0 permit=0
+transition-wake-empty disable=0 reinstall=1 enable=1 reset=1 permit=1
+transition-wake-mounted disable=0 reinstall=0 enable=0 reset=0 permit=0

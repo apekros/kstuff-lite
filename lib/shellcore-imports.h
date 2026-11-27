@@ -11,6 +11,12 @@ enum {
     SHELLCORE_IMPORT_UMOUNT_GAME,
     SHELLCORE_IMPORT_MOUNT_PPR,
     SHELLCORE_IMPORT_UMOUNT_PPR,
+    SHELLCORE_IMPORT_OPEN_EVENT_FLAG,
+    SHELLCORE_IMPORT_CLEAR_EVENT_FLAG,
+    SHELLCORE_IMPORT_SET_EVENT_FLAG,
+    SHELLCORE_IMPORT_WAIT_EVENT_FLAG,
+    SHELLCORE_IMPORT_CLOSE_EVENT_FLAG,
+    SHELLCORE_IMPORT_APPLICATION_SYSTEM_SUSPEND2,
     SHELLCORE_IMPORT_COUNT
 };
 
@@ -24,6 +30,12 @@ static const char *const shellcore_import_nids[SHELLCORE_IMPORT_COUNT] = {
     "UQTSykySQ40", /* sceFsUmountGamePkg */
     "MiUxeleLYUc", /* sceFsMountPprPkg */
     "S5+bpaH0TWk", /* sceFsUmountPprPkg */
+    "1vDaenmJtyA", /* sceKernelOpenEventFlag */
+    "7uhBFWRAS60", /* sceKernelClearEventFlag */
+    "IOnSvHzqu6A", /* sceKernelSetEventFlag */
+    "JTvBflhYazQ", /* sceKernelWaitEventFlag */
+    "s9-RaxukuzQ", /* sceKernelCloseEventFlag */
+    "ksIBN+9hdXw", /* sceApplicationSystemSuspend2 */
 };
 
 typedef int (*kstuff_shellcore_imports_fn)(int pid, uint64_t image_base,

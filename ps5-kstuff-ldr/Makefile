@@ -54,9 +54,15 @@ clean:
 # Runs on the build host, no SDK needed.
 HOST_CC ?= cc
 
-HOST_TESTS := ppr_images ppr_worker ppr_readmem
+HOST_TESTS := ppr_images ppr_worker ppr_readmem ppr_resume
 
 host-test: $(HOST_TESTS:%=tests/%.checked)
+
+tests/ppr_resume.checked: tests/ppr_resume_test.c tests/ppr_resume.golden \
+		src/ppr/ppr_resume_policy.c src/ppr/ppr_resume_policy.h
+	$(HOST_CC) -O1 -Wall -Wextra -Werror -o tests/ppr_resume_test.out \
+		tests/ppr_resume_test.c
+	./tests/ppr_resume_test.out | cmp - tests/ppr_resume.golden
 
 tests/ppr_readmem.checked: tests/ppr_readmem_test.c tests/ppr_readmem.golden \
 		tests/a53_sim.c tests/a53_sim.h src/ppr/ppr_patch.c \

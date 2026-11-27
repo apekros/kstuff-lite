@@ -51,6 +51,7 @@ along with this program; see the file COPYING. If not, see
 #include "ppr/a53_readmem.h"
 #include "ppr/a53_transport.h"
 #include "ppr/ppr_patch.h"
+#include "ppr/ppr_resume.h"
 #include "../../lib/r0gdb-bootstrap.h"
 #include "../../lib/shellcore-imports.h"
 
@@ -625,6 +626,10 @@ int main(void) {
     kernel_setlong(eboot_segments + 0x08, 0); // addr
     kernel_setlong(eboot_segments + 0x10, 0xFFFFFFFFFFFFFFFFL); // size
 
+    if (ppr_resume_prepare() != 0) {
+        puts("[!] PPR resume gate setup failed, refusing to start kstuff");
+        return EXIT_FAILURE;
+    }
     if (install_fw13_ppr_patch() != 0) {
         puts("[!] PPR installation failed, refusing to start kstuff");
         return EXIT_FAILURE;
@@ -633,6 +638,9 @@ int main(void) {
     entry(args, KSTUFF_DYNLIB_RESOLVER_MAGIC,
           kernel_dynlib_resolve, kernel_dynlib_handle,
           shellcore_import_got);
+    if (ppr_resume_start(install_fw13_ppr_patch) != 0) {
+        puts("[!] PPR power monitor failed, plaintext PPR is disabled");
+    }
     if(*args->payloadout == 0) {
         puts("patching app.db");
         *args->payloadout = patch_app_db();

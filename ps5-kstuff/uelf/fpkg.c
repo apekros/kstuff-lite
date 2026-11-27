@@ -43,6 +43,9 @@ enum {
     PPR_CONTROL_TRACE = 10,
     PPR_CONTROL_SCOPE_ENTER = 11,
     PPR_CONTROL_SCOPE_LEAVE = 12,
+    PPR_CONTROL_READINESS = 13,
+    PPR_CONTROL_RETAINED_COUNT = 14,
+    PPR_CONTROL_RETAINED_CONTEXT = 16,
     FPKG_SCOPE_KIND_MASK = 0xff,
     FPKG_SCOPE_DEPTH_SHIFT = 32,
 };
@@ -731,6 +734,58 @@ int control_ppr_plaintext_request(uint64_t magic, uint64_t mode,
     *result = 0;
     if(magic != 0x505052504c41494eull)
         return EINVAL;
+    if(mode == PPR_CONTROL_READINESS)
+    {
+        if(arg0 != PPR_PLAINTEXT_PROTOCOL_VERSION
+        || arg3 != 0x5050525245414459ull /* "PPRREADY" */
+        || arg1 != 0 || (arg2 & ~3ull) != 0 || arg2 == 2)
+            return EINVAL;
+        if(!(arg2 & 1))
+        {
+            __atomic_store_n(&shared_area.ppr_ready, 0, __ATOMIC_RELEASE);
+            return 0;
+        }
+        if(arg2 & 2)
+        {
+            __atomic_store_n(&shared_area.ppr_ready, 0, __ATOMIC_RELEASE);
+            memset(shared_area.ppr_plaintext_latches, 0,
+                   sizeof(shared_area.ppr_plaintext_latches));
+            memset(shared_area.fpkg_scopes, 0,
+                   sizeof(shared_area.fpkg_scopes));
+            memset(&shared_area.ppr_plaintext_staging, 0,
+                   sizeof(shared_area.ppr_plaintext_staging));
+            __atomic_store_n(
+                &shared_area.ppr_plaintext_key_pairs_outstanding, 0,
+                __ATOMIC_RELEASE);
+            shared_area.ppr_plaintext_key_pairs_reserved = 0;
+        }
+        __atomic_store_n(&shared_area.ppr_ready, 1, __ATOMIC_RELEASE);
+        return 0;
+    }
+    if(mode == PPR_CONTROL_RETAINED_COUNT)
+    {
+        if(arg0 != PPR_PLAINTEXT_PROTOCOL_VERSION
+        || arg1 != 0 || arg2 != 0
+        || arg3 != 0x5050525245414459ull)
+            return EINVAL;
+        *result = __atomic_load_n(
+            &shared_area.ppr_plaintext_key_pairs_outstanding,
+            __ATOMIC_ACQUIRE);
+        return 0;
+    }
+    if(mode == PPR_CONTROL_RETAINED_CONTEXT)
+    {
+        if(arg0 != PPR_PLAINTEXT_PROTOCOL_VERSION
+        || arg1 != 0 || arg2 > 0xff
+        || arg3 != 0x5050525245414459ull)
+            return EINVAL;
+        uint64_t contexts = __atomic_load_n(
+            &shared_area.ppr_retained_contexts, __ATOMIC_ACQUIRE);
+        if(!contexts)
+            return EFAULT;
+        *result = contexts + arg2 * 0x1a0;
+        return 0;
+    }
     if(mode == PPR_CONTROL_TRACE)
     {
 #if KSTUFF_OBS
@@ -777,6 +832,8 @@ int control_ppr_plaintext_request(uint64_t magic, uint64_t mode,
         clear_current_ppr_plaintext_latch(arg2 != 0);
         return 0;
     }
+    if(!__atomic_load_n(&shared_area.ppr_ready, __ATOMIC_ACQUIRE))
+        return ENOSYS;
     if(mode == PPR_CONTROL_BEGIN)
     {
         if(arg0 != PPR_PLAINTEXT_PROTOCOL_VERSION)
