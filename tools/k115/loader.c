@@ -11,6 +11,24 @@
 #include <unistd.h>
 
 static long stub_zero(void) { return 0; }
+
+static struct { const char *name; void *target; } imports[64];
+static size_t import_count;
+
+void k115_import(const char *name, void *target) {
+    if (import_count < sizeof(imports) / sizeof(imports[0])) {
+        imports[import_count].name = name;
+        imports[import_count].target = target;
+        import_count++;
+    }
+}
+
+static void *find_import(const char *name) {
+    for (size_t i = 0; i < import_count; i++)
+        if (!strcmp(imports[i].name, name))
+            return imports[i].target;
+    return dlsym(RTLD_DEFAULT, name);
+}
 static uint64_t zero_data[64];
 
 int k115_load(const char *path) {
@@ -57,8 +75,10 @@ int k115_load(const char *path) {
             Elf64_Sym *s = &sym[ELF64_R_SYM(r[i].r_info)];
             const char *name = str + s->st_name;
             if (s->st_shndx != SHN_UNDEF) { *where = K115_BASE + s->st_value + r[i].r_addend; continue; }
-            void *host = dlsym(RTLD_DEFAULT, name);
-            if (ELF64_ST_TYPE(s->st_info) == STT_OBJECT || !strcmp(name, "__stack_chk_guard"))
+            void *host = find_import(name);
+            if (host && find_import(name) != dlsym(RTLD_DEFAULT, name))
+                *where = (uint64_t)host;
+            else if (ELF64_ST_TYPE(s->st_info) == STT_OBJECT || !strcmp(name, "__stack_chk_guard"))
                 *where = (uint64_t)zero_data;
             else
                 *where = (uint64_t)(host ? host : (void *)stub_zero);
