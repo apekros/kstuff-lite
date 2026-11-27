@@ -59,6 +59,7 @@ struct ppr_profile {
         PPR_ABI_LEGACY,
         PPR_ABI_CURRENT,
         PPR_ABI_LATE,
+        PPR_ABI_FW13,
     } abi;
     int merged_text;
     int cave_in_dev;
@@ -226,6 +227,10 @@ static const struct ppr_profile *ppr_find_profile(
     }
     if (generic)
         return generic;
+    /* 12.00 and 13.60 testkits run the retail A53 image. */
+    if (target == PPR_TARGET_TESTKIT &&
+        (firmware == 0x12000000U || firmware == 0x13600000U))
+        return retail;
     if (target == PPR_TARGET_ANY)
         return retail ? retail : first;
     return NULL;
@@ -293,8 +298,30 @@ static int ppr_build_images(struct ppr_context *ctx) {
         0U, 0x52800020U, 0xf9400bfeU, 0x910083ffU,
         0xd65f03c0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
     };
+    /* The 13.xx wrapper as kstuff-dr-1.15 emits it. The SHA key index is
+     * read from the first stack slot instead of w7, and x1 is loaded before
+     * the wait call, so the image is two instructions longer and every
+     * branch slot moves down by two. */
+    static const uint32_t plaintext_template_fw13[PPR_PLAINTEXT_SIZE / 4U] = {
+        0xb94003f0U, 0x711ffa1fU, 0x54000421U, 0xd10083ffU,
+        0xa9001be0U, 0xf9000bfeU, 0x2a0403e2U, 0xf94033e3U,
+        0xaa1a03e1U, 0U, 0x340002c0U, 0xa9401be0U,
+        0x79402808U, 0x51000508U, 0xb6f801e6U, 0xb9430809U,
+        0x53083d2aU, 0x0b290149U, 0x531060cbU, 0x6b0b013fU,
+        0x54000129U, 0x8b2b440aU, 0x7906c148U, 0x5280002aU,
+        0xf9422c09U, 0x9acb2148U, 0x2a090108U, 0xb3405d09U,
+        0xf9022c09U, 0x52800021U, 0U, 0x52800020U,
+        0xf9400bfeU, 0x910083ffU, 0xd65f03c0U, 0U,
+        0U, 0U, 0U, 0U,
+    };
+    const int fw13 = p->abi == PPR_ABI_FW13;
+    const size_t sha_wait_slot = fw13 ? 9U : 7U;
+    const size_t submit_slot = fw13 ? 30U : 28U;
+    const size_t authenticate_slot = fw13 ? 35U : 33U;
+
     memcpy(ctx->images.runtime, runtime_template, sizeof(runtime_template));
-    memcpy(ctx->images.plaintext, plaintext_template,
+    memcpy(ctx->images.plaintext,
+           fw13 ? plaintext_template_fw13 : plaintext_template,
            sizeof(ctx->images.plaintext));
 
     if (p->merged_text) {
@@ -318,11 +345,11 @@ static int ppr_build_images(struct ppr_context *ctx) {
         0x14000000U, p->plaintext_descriptor_va);
     B26(ctx->images.runtime, p->runtime_cave_va, 15,
         0x14000000U, p->aes_descriptor_va);
-    B26(ctx->images.plaintext, p->plaintext_cave_va, 7,
+    B26(ctx->images.plaintext, p->plaintext_cave_va, sha_wait_slot,
         0x94000000U, p->sha_wait_idma_aes_va);
-    B26(ctx->images.plaintext, p->plaintext_cave_va, 28,
+    B26(ctx->images.plaintext, p->plaintext_cave_va, submit_slot,
         0x94000000U, p->submit_idma_va);
-    B26(ctx->images.plaintext, p->plaintext_cave_va, 33,
+    B26(ctx->images.plaintext, p->plaintext_cave_va, authenticate_slot,
         0x14000000U, p->sha_authenticate_va);
 
     for (size_t i = 0; i < PPR_CALL_COUNT; i++) {

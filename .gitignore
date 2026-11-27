@@ -29,3 +29,6 @@ __pycache__/
 *.elf
 *.o
 *.a
+
+# Host test binaries.
+/ps5-kstuff-ldr/tests/*.out

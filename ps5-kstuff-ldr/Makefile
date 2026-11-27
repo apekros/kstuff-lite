@@ -49,7 +49,14 @@ kstuff.elf: ../ps5-kstuff/payload.bin $(SRC) include/shellcore_dynlib_abi.h ../l
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LOADER_OPT) $(SRC) -o $@ $(LDFLAGS)
 
 clean:
-	rm -f *.o *.elf
+	rm -f *.o *.elf tests/*.out
+
+# Runs on the build host, no SDK needed.
+HOST_CC ?= cc
+
+host-test: tests/ppr_images_test.c src/ppr/ppr_patch.c src/ppr/ppr_profiles.inc tests/ppr_images.golden
+	$(HOST_CC) -O1 -Wall -Wextra -Werror -o tests/ppr_images_test.out tests/ppr_images_test.c
+	./tests/ppr_images_test.out | cmp - tests/ppr_images.golden
 
 test: kstuff.elf
 	$(PS5_DEPLOY) -h $(PS5_HOST) -p $(PS5_PORT) $^
