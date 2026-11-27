@@ -855,6 +855,97 @@ out:
     return result;
 }
 
+int a53_transport_get_buffer(uint64_t *buffer, uint32_t *size) {
+    uint64_t raw_size = 0;
+    if (!g_initialized || !buffer || !size ||
+        kread64_checked(g_buffer_slot, buffer) != 0 || !*buffer ||
+        kread64_checked(g_size_slot, &raw_size) != 0 ||
+        raw_size > UINT32_MAX)
+        return -1;
+    *size = (uint32_t)raw_size;
+    return 0;
+}
+
+uint64_t a53_transport_mp4sc(void) {
+    return g_initialized ? g_mp4sc : 0;
+}
+
+int a53_transport_exchange_raw(int core, const void *request,
+                               uint32_t request_size, uint64_t *buffer_out,
+                               uint32_t *buffer_size_out) {
+    uint64_t original_auth = swap_auth(SYSCORE_AUTH_ID);
+    int result = -1;
+    int fd = -1;
+    int kq = -1;
+    uint64_t buffer = 0;
+    uint64_t iommu = 0;
+    uint64_t raw_buffer_size = 0;
+    uint32_t sequence = 0;
+    uint32_t clear[0x1000 / sizeof(uint32_t)] = {0};
+
+    if (!g_initialized || (core != 0 && core != 1) || !request ||
+        request_size == 0)
+        goto out;
+    if (open_transport_pair(&fd, &kq) != 0)
+        goto out;
+    if (kwrite32(g_state_addr, ~0x10U) != 0 ||
+        kwrite32(g_flags_addr, 0x210U) != 0 ||
+        kread64_checked(g_buffer_slot, &buffer) != 0 || !buffer ||
+        kread64_checked(g_iommu_slot, &iommu) != 0 ||
+        kread64_checked(g_size_slot, &raw_buffer_size) != 0 ||
+        raw_buffer_size > UINT32_MAX || raw_buffer_size < request_size ||
+        kread32_checked(g_mp4sc + 0x160, &sequence) != 0)
+        goto out;
+
+    sequence++;
+    if (core == 1 &&
+        kernel_copyin(clear, buffer, sizeof(clear)) != 0)
+        goto out;
+    if (kernel_copyin(request, buffer, request_size) != 0)
+        goto out;
+
+    uint64_t register_base = core ? 0xfc000ULL : 0xf7000ULL;
+    uint32_t aperture = core ? (uint32_t)raw_buffer_size : UINT32_MAX;
+    if (kwrite32(g_zcn_bar2 + register_base,
+                 (uint32_t)(iommu >> 32)) != 0 ||
+        kwrite32(g_zcn_bar2 + register_base + 0x1000,
+                 (uint32_t)iommu) != 0 ||
+        kwrite32(g_zcn_bar2 + register_base + 0x2000,
+                 aperture) != 0 ||
+        kwrite32(g_mp4sc + 0x160, sequence) != 0 ||
+        kwrite32(g_mp4sc + 0x164 + (uint64_t)core * 4,
+                 MP4_COREDUMP_CMD | (sequence & 0xffU)) != 0 ||
+        kwrite32(g_zcn_bar2 + (core ? 0xfb000ULL : 0xf6000ULL),
+                 MP4_COREDUMP_CMD | (sequence & 0xffU)) != 0)
+        goto out;
+
+    struct kevent event;
+    struct timespec timeout = {15, 0};
+    int events = kevent(kq, NULL, 0, &event, 1, &timeout);
+    if (events <= 0 || (event.flags & EV_ERROR) != 0) {
+        result = -2;
+        goto out;
+    }
+    if (buffer_out)
+        *buffer_out = buffer;
+    if (buffer_size_out)
+        *buffer_size_out = (uint32_t)raw_buffer_size;
+    result = 0;
+
+out:
+    if (fd >= 0) {
+        uint32_t finish[2] = {8, 0};
+        if (ioctl(fd, IOCTL_FINISH, finish) < 0 && result == 0)
+            result = -1;
+    }
+    if (kq >= 0)
+        close(kq);
+    if (fd >= 0)
+        close(fd);
+    swap_auth(original_auth);
+    return result;
+}
+
 static void initialize_outer(struct deci5s_cmd_hdr *header,
                              uint32_t total_size, uint8_t count) {
     memset(header, 0, sizeof(*header));

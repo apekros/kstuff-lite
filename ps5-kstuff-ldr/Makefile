@@ -54,15 +54,24 @@ clean:
 # Runs on the build host, no SDK needed.
 HOST_CC ?= cc
 
-HOST_TESTS := ppr_images ppr_worker
+HOST_TESTS := ppr_images ppr_worker ppr_readmem
 
 host-test: $(HOST_TESTS:%=tests/%.checked)
+
+tests/ppr_readmem.checked: tests/ppr_readmem_test.c tests/ppr_readmem.golden \
+		tests/a53_sim.c tests/a53_sim.h src/ppr/ppr_patch.c \
+		src/ppr/readmem_transport.c src/ppr/readmem_transport.h \
+		src/ppr/readmem_assets.inc
+	$(HOST_CC) -O1 -Wall -Wextra -Werror -Isrc/ppr -o tests/ppr_readmem_test.out \
+		tests/ppr_readmem_test.c tests/a53_sim.c src/ppr/ppr_patch.c \
+		src/ppr/readmem_transport.c
+	./tests/ppr_readmem_test.out | cmp - tests/ppr_readmem.golden
 
 tests/%.checked: tests/%_test.c tests/%.golden src/ppr/ppr_patch.c src/ppr/ppr_patch.h src/ppr/ppr_profiles.inc
 	$(HOST_CC) -O1 -Wall -Wextra -Werror -o tests/$*_test.out $<
 	./tests/$*_test.out | cmp - tests/$*.golden
 
-.PHONY: host-test $(HOST_TESTS:%=tests/%.checked)
+.PHONY: host-test
 
 test: kstuff.elf
 	$(PS5_DEPLOY) -h $(PS5_HOST) -p $(PS5_PORT) $^

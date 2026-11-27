@@ -48,6 +48,9 @@ along with this program; see the file COPYING. If not, see
 #include "mount_helpers.h"
 #include "shellui_patch.h"
 #include "utils.h"
+#include "ppr/a53_readmem.h"
+#include "ppr/a53_transport.h"
+#include "ppr/ppr_patch.h"
 #include "../../lib/r0gdb-bootstrap.h"
 #include "../../lib/shellcore-imports.h"
 
@@ -514,6 +517,46 @@ static void monitor_usb_changes(void) {
     }
 }
 
+static int install_fw13_ppr_patch(void) {
+    const struct a53_transport_options options = {0};
+    char version[256];
+    int result = -1;
+
+    if (a53_transport_initialize(&options) != 0 ||
+        a53_transport_get_version(version, sizeof(version)) != 0) {
+        puts("[!] failed to identify the A53 firmware");
+        goto out;
+    }
+    uint32_t firmware = a53_transport_parse_release(version);
+    if (firmware < 0x13000000U || firmware > 0x13600000U) {
+        result = 0;
+        goto out;
+    }
+
+    enum ppr_target_type target = ppr_patch_parse_target(version);
+    if (target == PPR_TARGET_ANY)
+        target = PPR_TARGET_RETAIL;
+    if (!ppr_patch_target_supported(firmware, target)) {
+        printf("[!] unsupported PPR target: firmware 0x%08x, %s\n",
+               firmware, ppr_patch_target_name(target));
+        goto out;
+    }
+
+    struct a53_readmem_transport readmem;
+    struct ppr_patch_transport ppr;
+    if (a53_readmem_initialize(&readmem, firmware, target) != 0) {
+        puts("[!] no reviewed READMEM worker for this A53 firmware/target");
+        goto out;
+    }
+    a53_readmem_make_ppr(&readmem, &ppr);
+    result = ppr_patch_run_target(
+        &ppr, firmware, target, PPR_PATCH_MODE_PLAINTEXT_NOAUTH, 1);
+
+out:
+    a53_transport_shutdown();
+    return result;
+}
+
 static void
 pt_load(const void* image, void* base, Elf64_Phdr *phdr) {
   if(phdr->p_memsz && phdr->p_filesz) {
@@ -581,6 +624,11 @@ int main(void) {
     uint64_t eboot_segments = kernel_getlong(dynlib_eboot + 0x40);
     kernel_setlong(eboot_segments + 0x08, 0); // addr
     kernel_setlong(eboot_segments + 0x10, 0xFFFFFFFFFFFFFFFFL); // size
+
+    if (install_fw13_ppr_patch() != 0) {
+        puts("[!] PPR installation failed, refusing to start kstuff");
+        return EXIT_FAILURE;
+    }
 
     entry(args, KSTUFF_DYNLIB_RESOLVER_MAGIC,
           kernel_dynlib_resolve, kernel_dynlib_handle,

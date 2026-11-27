@@ -1,0 +1,64 @@
+log [*] PPR stage: resolve 13.20 fixed firmware layout
+log [+] PPR 13.20 addresses resolved from fixed firmware layout
+log [*] fixed IO/DEV VAs; A53 resolves live PAs with AT S1E1R
+log [*] PPR stage: validate hooks and install on A53 via READMEM
+copyout mp4sc+0x180 0x8
+copyout oberon+0x700000 0x8
+copyout oberon+0x780000 0x8
+copyin buffer+0x5000 0x220 70dc6b8b68ba81c9
+copyout buffer+0x5000 0x220
+log [ppr] Waiting for three quiet MDSR reads (1 s apart)
+copyout oberon+0x700208 0x20
+usleep 1000000
+copyout oberon+0x700208 0x20
+usleep 1000000
+copyout oberon+0x700208 0x20
+usleep 1000000
+copyout oberon+0x700208 0x20
+copyin buffer+0x4000 0x4d0 e6f1bb500941420d
+copyout oberon+0x700208 0x20
+copyin oberon+0x700208 8 0xffffffffef904000
+copyin oberon+0x700210 8 0x10000000
+copyin oberon+0x700218 8 0x4d0
+copyout oberon+0x700208 0x18
+copyin buffer+0x0 0x60 38574f24f5b9a1af
+copyin bar2+0xf9000 4 0xffffffff
+copyin bar2+0xf6000 4 0x20303000
+a53 kick core0 type=0x01190201 request=ecf946d604383c8f
+a53 msgbuf source=0x78004000 length=0x4d0 reply=0x880235a0 aperture=0xffffffff ok
+kevent 1
+copyin oberon+0x700208 8 0x1000
+copyin oberon+0x700210 8 0x10000
+copyin oberon+0x700218 8 0x240
+copyout oberon+0x700208 0x18
+copyin buffer+0x10000 0x24 12eb2bc7ac6ebde7
+copyout buffer+0x10000 0x24
+copyout oberon+0x700208 0x20
+copyin oberon+0x700208 8 0xffffffffef910000
+copyin oberon+0x700210 8 0x10000000
+copyin oberon+0x700218 8 0x24
+copyout oberon+0x700208 0x18
+copyin buffer+0x0 0x60 a2d807bbd44352f8
+copyin bar2+0xf9000 4 0xffffffff
+copyin bar2+0xf6000 4 0x20303000
+a53 kick core0 type=0x01190201 request=43022299a9ad59f8
+a53 msgbuf source=0x78010000 length=0x24 reply=0x88011588 aperture=0xffffffff ok
+kevent 1
+copyin oberon+0x700208 8 0x1000
+copyin oberon+0x700210 8 0x10000
+copyin oberon+0x700218 8 0x240
+copyout oberon+0x700208 0x18
+copyin buffer+0x0 0xa8 48f3d6a458608888
+copyin bar2+0xfe000 4 0x200000
+copyin bar2+0xfb000 4 0x20303000
+a53 kick core1 type=0x01050030 request=48f3d6a458608888
+a53 backtrace nonce=0x13200088010860
+kevent 1
+copyout buffer+0x5200 0x20
+copyout buffer+0x0 0x1000
+log [+] dynamic Native/PLAINTEXT_NOAUTH patch verified on A53; GET_MMU restored
+copyout buffer+0x5000 0x220
+result 0
+source 6b843fda64464097
+worker e6f1bb500941420d
+branch match
