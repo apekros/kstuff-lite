@@ -622,6 +622,34 @@ static int ppr_resolve(const struct ppr_context *ctx,
     return 0;
 }
 
+/* A worker patches by virtual address and lets the A53 translate, so the
+ * profile's addresses are used as they are and the runtime layout is not
+ * read. The READMEM worker only exists for the firmwares below. */
+static int ppr_resolve_fixed(const struct ppr_context *ctx,
+                             struct ppr_resolved *resolved) {
+    const struct ppr_profile *p = ctx->profile;
+    if (ctx->transport->worker_kind == PPR_WORKER_READMEM &&
+        p->firmware != 0x09400000U && p->firmware < 0x11600000U) {
+        ppr_logf(ctx, "[!] no reviewed fixed READMEM layout for %s", p->name);
+        return -1;
+    }
+
+    resolved->runtime_cave = p->runtime_cave_va;
+    resolved->plaintext_cave = p->plaintext_cave_va;
+    for (size_t i = 0; i < PPR_CALL_COUNT; i++)
+        resolved->site[i] = p->call_va[i];
+    for (size_t i = 0; i < PPR_AES_SITE_COUNT; i++)
+        resolved->site[PPR_CALL_COUNT + i] = p->aes_site_va[i];
+    resolved->site[PPR_CALL_COUNT + PPR_AES_SITE_COUNT] = p->sha_auth_site_va;
+    resolved->legacy_site[0] = p->precheck_va;
+    resolved->legacy_site[1] = p->dispatch_va;
+
+    ppr_logf(ctx, "[+] PPR %s addresses resolved from fixed firmware layout",
+             p->name);
+    ppr_logf(ctx, "[*] fixed IO/DEV VAs; A53 resolves live PAs with AT S1E1R");
+    return 0;
+}
+
 static uint32_t ppr_stock_site(const struct ppr_profile *p, size_t index) {
     if (index < PPR_CALL_COUNT)
         return p->call_stock[index];
@@ -1181,11 +1209,53 @@ static void ppr_print_stats(const struct ppr_context *ctx) {
              (unsigned long)ticks);
 }
 
+static const char *ppr_worker_name(enum ppr_worker_kind kind) {
+    return kind == PPR_WORKER_READMEM ? "READMEM" : "WRITE_MEMORY";
+}
+
+/* Record order is part of the worker's contract: the two retired hook sites
+ * as guards, the plaintext cave, the runtime cave, the three internal hooks,
+ * then the ten callers. The caves go in while nothing branches to them. */
+static int ppr_install_with_worker(const struct ppr_context *ctx,
+                                   const struct ppr_resolved *resolved) {
+    const struct ppr_profile *p = ctx->profile;
+    struct ppr_worker_record records[PPR_WORKER_RECORD_COUNT];
+    size_t n = 0;
+
+    records[n++] = (struct ppr_worker_record){
+        resolved->legacy_site[0], p->precheck_stock, p->precheck_stock};
+    records[n++] = (struct ppr_worker_record){
+        resolved->legacy_site[1], p->dispatch_stock, p->dispatch_stock};
+    for (size_t i = 0; i < PPR_PLAINTEXT_SIZE / 4U; i++)
+        records[n++] = (struct ppr_worker_record){
+            resolved->plaintext_cave + i * 4U, 0, ctx->images.plaintext[i]};
+    for (size_t i = 0; i < PPR_RUNTIME_SIZE / 4U; i++)
+        records[n++] = (struct ppr_worker_record){
+            resolved->runtime_cave + i * 4U, 0, ctx->images.runtime[i]};
+    for (size_t i = PPR_CALL_COUNT; i < PPR_SITE_COUNT; i++)
+        records[n++] = (struct ppr_worker_record){
+            resolved->site[i], ppr_stock_site(p, i), ctx->images.site_hook[i]};
+    for (size_t i = 0; i < PPR_CALL_COUNT; i++)
+        records[n++] = (struct ppr_worker_record){
+            resolved->site[i], ppr_stock_site(p, i), ctx->images.site_hook[i]};
+    _Static_assert(PPR_WORKER_RECORD_COUNT ==
+                   2U + PPR_PLAINTEXT_SIZE / 4U + PPR_RUNTIME_SIZE / 4U +
+                   PPR_SITE_COUNT, "worker record count");
+
+    int result = ctx->transport->install_worker(
+        ctx->transport->context, records, PPR_WORKER_RECORD_COUNT);
+    if (result == 0 || result == -2)
+        return result;
+    return -1;
+}
+
 int ppr_patch_run_target(const struct ppr_patch_transport *transport,
                          uint32_t firmware, enum ppr_target_type target,
                          enum ppr_patch_action action,
                          int idle_acknowledged) {
-    if (!transport || !transport->read || !transport->write)
+    if (!transport)
+        return -1;
+    if (!transport->install_worker && (!transport->read || !transport->write))
         return -1;
     switch (action) {
     case PPR_PATCH_STATUS:
@@ -1216,6 +1286,11 @@ int ppr_patch_run_target(const struct ppr_patch_transport *transport,
         .transport = transport,
         .profile = profile,
     };
+    if (transport->install_worker && action != PPR_PATCH_INSTALL &&
+        action != PPR_PATCH_MODE_PLAINTEXT_NOAUTH) {
+        ppr_logf(&ctx, "[!] fixed-VA A53 worker supports installation only");
+        return -1;
+    }
     if (ppr_build_images(&ctx) != 0) {
         ppr_logf(&ctx, "[!] internal AArch64 branch generation failed for %s",
                  profile->name);
@@ -1227,8 +1302,22 @@ int ppr_patch_run_target(const struct ppr_patch_transport *transport,
     }
     struct ppr_resolved resolved = {0};
     struct ppr_state before;
-    if (ppr_resolve(&ctx, &resolved) != 0)
+    ppr_logf(&ctx, "[*] PPR stage: resolve %s %s layout", profile->name,
+             transport->install_worker ? "fixed firmware" : "runtime");
+    if ((transport->install_worker ? ppr_resolve_fixed(&ctx, &resolved)
+                                   : ppr_resolve(&ctx, &resolved)) != 0)
         return -1;
+    if (transport->install_worker) {
+        ppr_logf(&ctx,
+                 "[*] PPR stage: validate hooks and install on A53 via %s",
+                 ppr_worker_name(transport->worker_kind));
+        int result = ppr_install_with_worker(&ctx, &resolved);
+        if (result == 0) {
+            ppr_logf(&ctx, "[+] dynamic Native/PLAINTEXT_NOAUTH patch verified on A53; GET_MMU restored");
+            ppr_print_stats(&ctx);
+        }
+        return result;
+    }
     int state_result = action == PPR_PATCH_STATUS
         ? ppr_read_state(&ctx, &resolved, &before)
         : ppr_read_action_state(&ctx, &resolved, &before);

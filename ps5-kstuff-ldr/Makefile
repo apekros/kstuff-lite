@@ -54,9 +54,15 @@ clean:
 # Runs on the build host, no SDK needed.
 HOST_CC ?= cc
 
-host-test: tests/ppr_images_test.c src/ppr/ppr_patch.c src/ppr/ppr_profiles.inc tests/ppr_images.golden
-	$(HOST_CC) -O1 -Wall -Wextra -Werror -o tests/ppr_images_test.out tests/ppr_images_test.c
-	./tests/ppr_images_test.out | cmp - tests/ppr_images.golden
+HOST_TESTS := ppr_images ppr_worker
+
+host-test: $(HOST_TESTS:%=tests/%.checked)
+
+tests/%.checked: tests/%_test.c tests/%.golden src/ppr/ppr_patch.c src/ppr/ppr_patch.h src/ppr/ppr_profiles.inc
+	$(HOST_CC) -O1 -Wall -Wextra -Werror -o tests/$*_test.out $<
+	./tests/$*_test.out | cmp - tests/$*.golden
+
+.PHONY: host-test $(HOST_TESTS:%=tests/%.checked)
 
 test: kstuff.elf
 	$(PS5_DEPLOY) -h $(PS5_HOST) -p $(PS5_PORT) $^

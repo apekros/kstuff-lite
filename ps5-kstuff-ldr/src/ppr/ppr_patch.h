@@ -18,6 +18,23 @@ enum ppr_target_type {
     PPR_TARGET_DEVKIT,
 };
 
+/* One word of the patch: the A53 must find `stock` (or already
+ * `replacement`) at `va` and leave `replacement` there. A record whose two
+ * values are equal is a guard that must hold and is not written. */
+struct ppr_worker_record {
+    uint64_t va;
+    uint32_t stock;
+    uint32_t replacement;
+};
+
+enum ppr_worker_kind {
+    PPR_WORKER_READMEM = 0,
+    PPR_WORKER_WRITE_MEMORY,
+};
+
+/* Guards, both caves, internal hooks and callers. */
+#define PPR_WORKER_RECORD_COUNT 74U
+
 /*
  * The PPR patcher deliberately knows nothing about the PS5 kernel API or the
  * DECI5S packet format.  A frontend supplies the transport operations
@@ -46,6 +63,18 @@ struct ppr_patch_transport {
                                 uint32_t size0, void *readback0,
                                 uint64_t pa1, const void *src1,
                                 uint32_t size1, void *readback1);
+
+    /* Optional. When set, the patch is not written through the callbacks
+     * above: the complete list of words is handed over once and the
+     * transport installs and checks it on the A53 itself. Addresses are A53
+     * virtual addresses and nothing is read back here. Returns zero on
+     * success and -2 when the A53 may have been left modified. */
+    int (*install_worker)(void *context,
+                          const struct ppr_worker_record *records,
+                          uint32_t count);
+    enum ppr_worker_kind worker_kind;
+    /* Optional. Makes the preceding writes visible to every A53 core. */
+    int (*publish)(void *context);
 
     /* One complete, newline-free message per call. */
     void (*log)(void *context, const char *message);
